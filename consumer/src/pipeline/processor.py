@@ -1,0 +1,79 @@
+"""Batch processing, independent of Kafka so it can be tested without a broker.
+
+For each polled batch:
+1. parse and validate; malformed messages go to the dead-letter queue (DLQ);
+2. drop events already processed (idempotency);
+3. classify the rest in one call per tenant, retrying with exponential backoff;
+4. store results; if classification keeps failing, the events go to the DLQ
+   with the reason, so the partition is never blocked by one bad batch.
+Offsets are committed only after this returns (at-least-once).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from pydantic import BaseModel, Field, ValidationError
+
+from .classify import Classification, Classifier
+from .repository import Repository
+
+
+class ReviewEvent(BaseModel):
+    event_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    source: str = "unknown"
+    text: str = Field(min_length=1, max_length=5000)
+
+
+@dataclass
+class BatchResult:
+    stored: list[Classification] = field(default_factory=list)
+    duplicates: int = 0
+    dead_letters: list[dict] = field(default_factory=list)
+
+
+def _with_retries(fn, attempts: int, base_delay: float):
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(base_delay * 2**attempt)
+
+
+def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repository,
+                  attempts: int = 3, base_delay: float = 0.2) -> BatchResult:
+    result = BatchResult()
+    events: list[ReviewEvent] = []
+    for raw in raw_messages:
+        try:
+            events.append(ReviewEvent.model_validate(json.loads(raw)))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            result.dead_letters.append({"payload": raw.decode("utf-8", "replace"), "error": f"invalid: {exc}"[:300]})
+
+    # Duplicates inside the batch and across batches are both dropped.
+    unique = list({e.event_id: e for e in events}.values())
+    already = repo.seen([e.event_id for e in unique])
+    result.duplicates = len(events) - len(unique) + len(already)
+    pending = [e for e in unique if e.event_id not in already]
+
+    by_tenant: dict[str, list[ReviewEvent]] = defaultdict(list)
+    for e in pending:
+        by_tenant[e.tenant_id].append(e)
+
+    for tenant, items in by_tenant.items():
+        try:
+            classified = _with_retries(lambda items=items: classifier.classify([(e.event_id, e.text) for e in items]),
+                                       attempts, base_delay)
+        except Exception as exc:  # noqa: BLE001
+            result.dead_letters.extend({"payload": e.model_dump_json(), "error": f"classification failed: {exc}"[:300]}
+                                       for e in items)
+            continue
+        repo.save({e.event_id: tenant for e in items}, classified)
+        result.stored.extend(classified)
+    return result

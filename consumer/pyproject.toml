@@ -1,0 +1,25 @@
+[project]
+name = "review-enricher"
+version = "0.1.0"
+description = "Kafka consumer that classifies reviews with an LLM in micro-batches, with idempotent writes, retries and a dead-letter queue."
+requires-python = ">=3.11"
+dependencies = ["confluent-kafka>=2.4", "pydantic>=2.7", "psycopg[binary]>=3.2"]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.40"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

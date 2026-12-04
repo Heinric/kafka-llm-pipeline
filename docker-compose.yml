@@ -1,0 +1,44 @@
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "512M",
+              "--kafka-addr", "internal://0.0.0.0:9092,external://0.0.0.0:19092",
+              "--advertise-kafka-addr", "internal://redpanda:9092,external://localhost:19092"]
+    ports: ["19092:19092"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 3s
+      retries: 30
+
+  topics:
+    image: redpandadata/redpanda:v24.2.7
+    depends_on: { redpanda: { condition: service_healthy } }
+    entrypoint: ["sh", "-c", "rpk -X brokers=redpanda:9092 topic create reviews.raw -p 6 && rpk -X brokers=redpanda:9092 topic create reviews.enriched reviews.dlq -p 3 || true"]
+
+  db:
+    image: postgres:16
+    environment: { POSTGRES_PASSWORD: dev, POSTGRES_DB: pipeline }
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 20
+
+  consumer:
+    build: ./consumer
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      DATABASE_URL: postgresql://postgres:dev@db:5432/pipeline
+      LLM_PROVIDER: ${LLM_PROVIDER:-offline}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      topics: { condition: service_completed_successfully }
+      db: { condition: service_healthy }
+
+  producer:
+    build: ./producer
+    command: ["-brokers", "redpanda:9092", "-file", "/data/reviews.jsonl", "-repeat", "20"]
+    volumes: ["./data:/data:ro"]
+    depends_on:
+      topics: { condition: service_completed_successfully }
+    profiles: ["load"]
