@@ -1,10 +1,10 @@
 # kafka-llm-pipeline
 
-An event pipeline that enriches customer reviews with an LLM as they arrive: a Go producer publishes to Kafka, a Python consumer classifies reviews in micro-batches and stores the results in PostgreSQL. It is built for the unhappy paths: duplicates, malformed messages, provider timeouts and replays.
+I built this to study Kafka with LLMs. A Go producer publishes reviews to Kafka, a Python consumer classifies them with an LLM in small batches and saves the result in PostgreSQL. Most of the code is about what goes wrong: duplicate messages, invalid payloads, provider timeouts, incomplete model answers and reprocessing.
 
 ## The problem
 
-Calling an LLM inside a request path, one item at a time, breaks under real traffic: spikes hit rate limits, a provider timeout loses data, retries create duplicates, and one bad message can block everything behind it. Moving the model call into a stream solves the coupling, but only if delivery semantics are handled on purpose.
+Calling the LLM inside the request, one item at a time, causes problems when traffic grows: the provider rate limit is hit during spikes, a timeout can lose data, a retry can create duplicates and one bad message can block the ones behind it. Moving the call to a stream solves part of this, but only if delivery and idempotency are handled from the start.
 
 ## Architecture
 
@@ -27,6 +27,8 @@ Calling an LLM inside a request path, one item at a time, breaks under real traf
 - **Micro-batching.** One model call per tenant per batch instead of one per review: fewer requests, fewer repeated instruction tokens, easier rate limiting.
 - **Retries, then the DLQ.** Provider errors are retried with exponential backoff; if they persist, only that tenant's events go to `reviews.dlq` with the reason, and the rest of the batch moves on.
 - **Validation at both ends.** The producer refuses events without tenant or text; the consumer sends malformed JSON to the DLQ instead of crashing.
+- **The model's answer is checked too.** Ids the model invents are ignored, and if it skips an event the call is retried and then dead-lettered, so no event is committed without a result.
+- **No commit on failed delivery.** If Kafka does not acknowledge the enriched or DLQ records, the consumer stops before committing; after a restart the batch is redelivered and the idempotent sink absorbs the replay.
 
 ## Run it
 
@@ -49,13 +51,13 @@ cd consumer && pip install -e ".[dev]" && pytest -q
 DATABASE_URL=postgresql://postgres:dev@localhost:5432/pipeline pytest -q   # also the PostgreSQL repository
 ```
 
-The processing logic is independent of Kafka, so the tests cover duplicates, malformed messages, transient and persistent provider errors without a broker.
+The processing logic is independent of Kafka, so the tests cover duplicates, malformed messages, incomplete model answers, transient and persistent provider errors without a broker.
 
-## Design notes
+## Decisions
 
-- **Why not exactly-once transactions?** Kafka transactions do not extend to PostgreSQL or to the LLM call. An idempotent sink is simpler and survives replays, including replays from the DLQ.
-- **Why key by tenant?** Per-tenant order matters for reports and replies, and it isolates a noisy tenant to some partitions.
-- **Why Redpanda locally?** Kafka-compatible, a single container and fast startup; the clients are standard Kafka clients (franz-go and librdkafka).
+- I didn't use Kafka transactions (exactly-once) because they don't cover PostgreSQL or the LLM call. Writing with the event id as the primary key is simpler and also works when messages are reprocessed, including from the DLQ.
+- The key is the tenant, so the events of each customer stay in order, and a customer with a lot of traffic only affects some partitions.
+- Locally I used Redpanda because it is compatible with Kafka, runs in one container and starts fast. The clients are standard Kafka clients (franz-go and librdkafka).
 
 ## Roadmap
 

@@ -20,6 +20,10 @@ from .repository import InMemoryRepository, PostgresRepository
 log = logging.getLogger("pipeline")
 
 
+class DeliveryFailed(RuntimeError):
+    """Results or dead letters were not acknowledged by Kafka; the batch must not be committed."""
+
+
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     brokers = os.getenv("KAFKA_BROKERS", "localhost:19092")
@@ -50,11 +54,19 @@ def run() -> None:
         if not records:
             continue
         result = process_batch([m.value() for m in records], classifier, repo)
+        errors: list[str] = []
+
+        def on_delivery(err, _msg, errors=errors):
+            if err is not None:
+                errors.append(str(err))
+
         for c in result.stored:
-            producer.produce("reviews.enriched", key=c.event_id, value=c.model_dump_json())
+            producer.produce("reviews.enriched", key=c.event_id, value=c.model_dump_json(), on_delivery=on_delivery)
         for d in result.dead_letters:
-            producer.produce("reviews.dlq", value=d["payload"], headers={"error": d["error"]})
-        producer.flush()
+            producer.produce("reviews.dlq", value=d["payload"], headers={"error": d["error"]}, on_delivery=on_delivery)
+        if producer.flush(30) > 0 or errors:
+            # Without the commit, the batch is redelivered after a restart; the idempotent sink absorbs the replay.
+            raise DeliveryFailed(f"{len(errors)} delivery errors, first: {errors[:1]}")
         consumer.commit(asynchronous=False)
         log.info(json.dumps({"batch": len(records), "stored": len(result.stored),
                              "duplicates": result.duplicates, "dlq": len(result.dead_letters),

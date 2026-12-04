@@ -13,7 +13,8 @@ services:
   topics:
     image: redpandadata/redpanda:v24.2.7
     depends_on: { redpanda: { condition: service_healthy } }
-    entrypoint: ["sh", "-c", "rpk -X brokers=redpanda:9092 topic create reviews.raw -p 6 && rpk -X brokers=redpanda:9092 topic create reviews.enriched reviews.dlq -p 3 || true"]
+    # each create tolerates "already exists", so a second `up` still creates any missing topic
+    entrypoint: ["sh", "-c", "rpk -X brokers=redpanda:9092 topic create reviews.raw -p 6; rpk -X brokers=redpanda:9092 topic create reviews.enriched reviews.dlq -p 3; rpk -X brokers=redpanda:9092 topic list"]
 
   db:
     image: postgres:16

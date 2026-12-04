@@ -70,6 +70,22 @@ def test_persistent_errors_dead_letter_only_that_tenant():
     assert "h1" not in repo.rows  # not stored, so a replay from the DLQ will process it
 
 
+class ForgetfulClassifier(KeywordClassifier):
+    """Answers for the first item only and invents an id, like a model that loses track."""
+
+    def classify(self, items):
+        first = super().classify(items[:1])
+        return first + [first[0].model_copy(update={"event_id": "made-up"})]
+
+
+def test_events_missing_from_the_model_answer_go_to_the_dlq_not_lost():
+    repo = InMemoryRepository()
+    result = process_batch([msg("a"), msg("b")], ForgetfulClassifier(), repo, base_delay=0)
+    assert result.stored == []
+    assert len(result.dead_letters) == 2 and "no result for 1 of 2" in result.dead_letters[0]["error"]
+    assert "made-up" not in repo.rows
+
+
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="needs PostgreSQL")
 def test_postgres_repository_is_idempotent():
     from pipeline.repository import PostgresRepository

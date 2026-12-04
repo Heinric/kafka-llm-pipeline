@@ -46,6 +46,26 @@ def _with_retries(fn, attempts: int, base_delay: float):
             time.sleep(base_delay * 2**attempt)
 
 
+class IncompleteClassification(Exception):
+    """The model answered, but not for every event in the batch."""
+
+
+def _classify_all(classifier: Classifier, items: list[ReviewEvent]) -> list[Classification]:
+    """Call the classifier and check the answer covers exactly the events sent.
+
+    A model can skip an item or invent an id. Ids that were not sent are ignored;
+    a missing id fails the call, so it is retried and, if it keeps failing, the
+    events go to the DLQ instead of being committed without a result.
+    """
+    expected = {e.event_id for e in items}
+    results = {c.event_id: c for c in classifier.classify([(e.event_id, e.text) for e in items])
+               if c.event_id in expected}
+    missing = expected - results.keys()
+    if missing:
+        raise IncompleteClassification(f"no result for {len(missing)} of {len(expected)} events")
+    return [results[e.event_id] for e in items]
+
+
 def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repository,
                   attempts: int = 3, base_delay: float = 0.2) -> BatchResult:
     result = BatchResult()
@@ -68,8 +88,7 @@ def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repos
 
     for tenant, items in by_tenant.items():
         try:
-            classified = _with_retries(lambda items=items: classifier.classify([(e.event_id, e.text) for e in items]),
-                                       attempts, base_delay)
+            classified = _with_retries(lambda items=items: _classify_all(classifier, items), attempts, base_delay)
         except Exception as exc:  # noqa: BLE001
             result.dead_letters.extend({"payload": e.model_dump_json(), "error": f"classification failed: {exc}"[:300]}
                                        for e in items)
