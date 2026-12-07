@@ -26,6 +26,7 @@ Calling the LLM inside the request, one item at a time, causes problems when tra
 - **At-least-once + idempotent writes = effectively once.** Offsets are committed after processing; a redelivered event hits the `event_id` primary key and is ignored. The producer derives a deterministic id when the source has none, so a re-sent review is recognized too.
 - **Micro-batching.** One model call per tenant per batch instead of one per review: fewer requests, fewer repeated instruction tokens, easier rate limiting.
 - **Retries, then the DLQ.** Provider errors are retried with exponential backoff; if they persist, only that tenant's events go to `reviews.dlq` with the reason, and the rest of the batch moves on.
+- **DLQ messages can be traced and replayed.** Each dead letter keeps the original bytes and key, plus headers with the reason, source topic, partition, offset and time of failure. Broker errors are logged, and a fatal one stops the consumer instead of being ignored.
 - **Validation at both ends.** The producer refuses events without tenant or text; the consumer sends malformed JSON to the DLQ instead of crashing.
 - **The model's answer is checked too.** Ids the model invents are ignored, and if it skips an event the call is retried and then dead-lettered, so no event is committed without a result.
 - **No commit on failed delivery.** If Kafka does not acknowledge the enriched or DLQ records, the consumer stops before committing; after a restart the batch is redelivered and the idempotent sink absorbs the replay.
@@ -51,7 +52,7 @@ cd consumer && pip install -e ".[dev]" && pytest -q
 DATABASE_URL=postgresql://postgres:dev@localhost:5432/pipeline pytest -q   # also the PostgreSQL repository
 ```
 
-The processing logic is independent of Kafka, so the tests cover duplicates, malformed messages, incomplete model answers, transient and persistent provider errors without a broker.
+The processing logic is independent of Kafka, so the tests cover duplicates, malformed messages, incomplete model answers, transient and persistent provider errors without a broker. The consumer loop itself (`main.run`) is also tested against a fake broker: what reaches each topic, the DLQ headers, no commit when delivery fails, and broker errors.
 
 ## Decisions
 

@@ -36,6 +36,7 @@ def test_malformed_messages_go_to_the_dlq_without_blocking_the_batch():
     result = process_batch([b"not json", msg("ok"), json.dumps({"event_id": "x"}).encode()],
                            KeywordClassifier(), repo)
     assert len(result.dead_letters) == 2
+    assert [d["index"] for d in result.dead_letters] == [0, 2]  # points back to the original message
     assert [c.event_id for c in result.stored] == ["ok"]
 
 
@@ -67,6 +68,8 @@ def test_persistent_errors_dead_letter_only_that_tenant():
     result = process_batch([msg("c1", "cafe"), msg("h1", "hotel")], BrokenForHotel(), repo, base_delay=0)
     assert [c.event_id for c in result.stored] == ["c1"]
     assert len(result.dead_letters) == 1 and "provider down" in result.dead_letters[0]["error"]
+    assert result.dead_letters[0]["index"] == 1
+    assert result.dead_letters[0]["payload"] == msg("h1", "hotel").decode()  # original bytes, ready to replay
     assert "h1" not in repo.rows  # not stored, so a replay from the DLQ will process it
 
 
@@ -84,6 +87,25 @@ def test_events_missing_from_the_model_answer_go_to_the_dlq_not_lost():
     assert result.stored == []
     assert len(result.dead_letters) == 2 and "no result for 1 of 2" in result.dead_letters[0]["error"]
     assert "made-up" not in repo.rows
+
+
+def test_dlq_headers_carry_the_origin_of_the_message():
+    from pipeline.main import dlq_headers
+
+    class Record:
+        def topic(self):
+            return "reviews.raw"
+
+        def partition(self):
+            return 4
+
+        def offset(self):
+            return 1234
+
+    headers = dlq_headers(Record(), "classification failed: timeout")
+    assert headers["source_topic"] == "reviews.raw"
+    assert (headers["source_partition"], headers["source_offset"]) == ("4", "1234")
+    assert headers["error"].startswith("classification failed") and headers["failed_at"]
 
 
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="needs PostgreSQL")
