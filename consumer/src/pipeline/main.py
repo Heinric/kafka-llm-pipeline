@@ -40,12 +40,14 @@ class DeliveryFailed(RuntimeError):
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     brokers = os.getenv("KAFKA_BROKERS", "localhost:19092")
-    consumer = Consumer({
-        "bootstrap.servers": brokers,
-        "group.id": os.getenv("KAFKA_GROUP", "review-enricher"),
-        "enable.auto.commit": False,
-        "auto.offset.reset": "earliest",
-    })
+    consumer = Consumer(
+        {
+            "bootstrap.servers": brokers,
+            "group.id": os.getenv("KAFKA_GROUP", "review-enricher"),
+            "enable.auto.commit": False,
+            "auto.offset.reset": "earliest",
+        }
+    )
     producer = Producer({"bootstrap.servers": brokers, "enable.idempotence": True})
     consumer.subscribe([os.getenv("KAFKA_TOPIC", "reviews.raw")])
     dsn = os.getenv("DATABASE_URL")
@@ -83,15 +85,28 @@ def run() -> None:
         for d in result.dead_letters:
             source = records[d["index"]]
             # Same key as the original message, so a replay keeps the per-tenant ordering.
-            producer.produce("reviews.dlq", key=source.key(), value=d["payload"],
-                             headers=dlq_headers(source, d["error"]), on_delivery=on_delivery)
+            producer.produce(
+                "reviews.dlq",
+                key=source.key(),
+                value=d["payload"],
+                headers=dlq_headers(source, d["error"]),
+                on_delivery=on_delivery,
+            )
         if producer.flush(30) > 0 or errors:
             # Without the commit, the batch is redelivered after a restart; the idempotent sink absorbs the replay.
             raise DeliveryFailed(f"{len(errors)} delivery errors, first: {errors[:1]}")
         consumer.commit(asynchronous=False)
-        log.info(json.dumps({"batch": len(records), "stored": len(result.stored),
-                             "duplicates": result.duplicates, "dlq": len(result.dead_letters),
-                             "llm_calls": getattr(classifier, "calls", None)}))
+        log.info(
+            json.dumps(
+                {
+                    "batch": len(records),
+                    "stored": len(result.stored),
+                    "duplicates": result.duplicates,
+                    "dlq": len(result.dead_letters),
+                    "llm_calls": getattr(classifier, "calls", None),
+                }
+            )
+        )
     consumer.close()
 
 

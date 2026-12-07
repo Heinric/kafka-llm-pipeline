@@ -52,8 +52,9 @@ class PostgresRepository:
         self.conn.execute(self.DDL)
 
     def seen(self, event_ids: list[str]) -> set[str]:
-        rows = self.conn.execute("SELECT event_id FROM enriched_reviews WHERE event_id = ANY(%s)",
-                                 (event_ids,)).fetchall()
+        rows = self.conn.execute(
+            "SELECT event_id FROM enriched_reviews WHERE event_id = ANY(%s)", (event_ids,)
+        ).fetchall()
         return {r[0] for r in rows}
 
     def save(self, tenant_by_event: dict[str, str], results: list[Classification]) -> int:

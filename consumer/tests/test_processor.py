@@ -33,8 +33,7 @@ def test_redelivered_and_repeated_events_are_processed_once():
 
 def test_malformed_messages_go_to_the_dlq_without_blocking_the_batch():
     repo = InMemoryRepository()
-    result = process_batch([b"not json", msg("ok"), json.dumps({"event_id": "x"}).encode()],
-                           KeywordClassifier(), repo)
+    result = process_batch([b"not json", msg("ok"), json.dumps({"event_id": "x"}).encode()], KeywordClassifier(), repo)
     assert len(result.dead_letters) == 2
     assert [d["index"] for d in result.dead_letters] == [0, 2]  # points back to the original message
     assert [c.event_id for c in result.stored] == ["ok"]

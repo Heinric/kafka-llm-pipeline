@@ -59,16 +59,18 @@ def _classify_all(classifier: Classifier, items: list[ReviewEvent]) -> list[Clas
     events go to the DLQ instead of being committed without a result.
     """
     expected = {e.event_id for e in items}
-    results = {c.event_id: c for c in classifier.classify([(e.event_id, e.text) for e in items])
-               if c.event_id in expected}
+    results = {
+        c.event_id: c for c in classifier.classify([(e.event_id, e.text) for e in items]) if c.event_id in expected
+    }
     missing = expected - results.keys()
     if missing:
         raise IncompleteClassification(f"no result for {len(missing)} of {len(expected)} events")
     return [results[e.event_id] for e in items]
 
 
-def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repository,
-                  attempts: int = 3, base_delay: float = 0.2) -> BatchResult:
+def process_batch(
+    raw_messages: list[bytes], classifier: Classifier, repo: Repository, attempts: int = 3, base_delay: float = 0.2
+) -> BatchResult:
     result = BatchResult()
     events: list[ReviewEvent] = []
     position: dict[str, int] = {}  # event id -> index of its first message in the batch
@@ -76,8 +78,9 @@ def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repos
         try:
             event = ReviewEvent.model_validate(json.loads(raw))
         except (json.JSONDecodeError, ValidationError) as exc:
-            result.dead_letters.append({"index": index, "payload": raw.decode("utf-8", "replace"),
-                                        "error": f"invalid: {exc}"[:300]})
+            result.dead_letters.append(
+                {"index": index, "payload": raw.decode("utf-8", "replace"), "error": f"invalid: {exc}"[:300]}
+            )
             continue
         events.append(event)
         position.setdefault(event.event_id, index)
@@ -97,9 +100,14 @@ def process_batch(raw_messages: list[bytes], classifier: Classifier, repo: Repos
             classified = _with_retries(lambda items=items: _classify_all(classifier, items), attempts, base_delay)
         except Exception as exc:  # noqa: BLE001
             # The original bytes go to the DLQ, so a replay sends exactly what the producer sent.
-            result.dead_letters.extend({"index": position[e.event_id], "payload": raw_messages[position[e.event_id]]
-                                        .decode("utf-8", "replace"), "error": f"classification failed: {exc}"[:300]}
-                                       for e in items)
+            result.dead_letters.extend(
+                {
+                    "index": position[e.event_id],
+                    "payload": raw_messages[position[e.event_id]].decode("utf-8", "replace"),
+                    "error": f"classification failed: {exc}"[:300],
+                }
+                for e in items
+            )
             continue
         repo.save({e.event_id: tenant for e in items}, classified)
         result.stored.extend(classified)
