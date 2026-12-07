@@ -5,3 +5,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 producer/producer
+
+# Semgrep rules checked out by the security workflow
+.semgrep-rules/
+.coverage
+coverage.xml

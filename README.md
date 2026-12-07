@@ -1,5 +1,7 @@
 # kafka-llm-pipeline
 
+[![ci](https://github.com/Heinric/kafka-llm-pipeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Heinric/kafka-llm-pipeline/actions/workflows/ci.yml) [![security](https://github.com/Heinric/kafka-llm-pipeline/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/Heinric/kafka-llm-pipeline/actions/workflows/security.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Heinric/kafka-llm-pipeline/badge)](https://scorecard.dev/viewer/?uri=github.com/Heinric/kafka-llm-pipeline)
+
 I built this to study Kafka with LLMs. A Go producer publishes reviews to Kafka, a Python consumer classifies them with an LLM in small batches and saves the result in PostgreSQL. Most of the code is about what goes wrong: duplicate messages, invalid payloads, provider timeouts, incomplete model answers and reprocessing.
 
 ## The problem
@@ -53,6 +55,20 @@ DATABASE_URL=postgresql://postgres:dev@localhost:5432/pipeline pytest -q   # als
 ```
 
 The processing logic is independent of Kafka, so the tests cover duplicates, malformed messages, incomplete model answers, transient and persistent provider errors without a broker. The consumer loop itself (`main.run`) is also tested against a fake broker: what reaches each topic, the DLQ headers, no commit when delivery fails, and broker errors.
+
+## Quality and security pipeline
+
+Every change goes `dev` → `homolog` → `main` through pull requests, and the same checks run on each step (details in [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+- **Code standards:** ruff lint and format, tests with at least 85% coverage. Go code also goes through `gofmt`, `go vet`, `go test -race` and govulncheck, and both images (producer and consumer) are scanned.
+- **Secrets:** gitleaks on the whole git history, plus GitHub secret scanning with push protection.
+- **SAST:** CodeQL (`security-extended`) and Semgrep with rules pinned to a commit; high severity findings fail the build, everything else goes to the Security tab.
+- **Dependencies (SCA):** pip-audit, govulncheck, Dependabot alerts and updates, and dependency review on pull requests, which also blocks GPL/AGPL licenses.
+- **Containers:** hadolint, an SBOM per image (Syft, SPDX) and Grype, which fails on high or critical vulnerabilities that have a fix. Images run as a non-root user.
+- **Supply chain:** every GitHub Action pinned to a commit SHA, read-only workflow tokens by default, OpenSSF Scorecard every week.
+- **Before the commit:** the same checks with pre-commit (`pip install pre-commit && pre-commit install`).
+
+How to report a vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Decisions
 
