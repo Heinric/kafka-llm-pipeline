@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 # Debian security fixes (e.g. OpenSSL) can land before the python:3.12-slim tag is rebuilt
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
